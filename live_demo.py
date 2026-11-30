@@ -1,38 +1,65 @@
-from collections import Counter, deque
+﻿from collections import Counter, deque
+# Counter counts prediction agreement and deque retains only recent frame predictions.
 from datetime import datetime
+# datetime creates timestamps for captures and session summaries.
 from pathlib import Path
+# Path creates portable paths relative to live_demo.py.
 import time
+# time measures stable-sign hold duration and notification display duration.
 
 import cv2
+# cv2 reads webcam frames, converts images, draws overlays, and saves captures.
 import matplotlib.pyplot as plt
+# Matplotlib creates and saves the live-session detection-frequency chart.
 import mediapipe as mp
+# MediaPipe supplies the image wrapper and landmark image format used by the demo.
 from mediapipe.tasks import python
+# python configures the MediaPipe task with a model file path.
 from mediapipe.tasks.python import vision
+# vision provides HandLandmarker and its video-processing options.
 import numpy as np
+# NumPy performs array reshaping, averaging, sorting, and normalization.
 import pandas as pd
+# pandas builds the session log table and exports the CSV report.
 from tensorflow.keras.models import load_model
+# load_model restores the trained CNN so it can classify each hand crop.
 
 BASE_DIR = Path(__file__).resolve().parent
+# Resolves the model and output paths relative to this script.
 OUTPUT_DIR = BASE_DIR / "live_outputs"
+# Defines the folder for captures, logs, reports, and charts.
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+# Creates live_outputs before output files are needed.
 
 MODEL_PATH = BASE_DIR / "sign_language_cnn.h5"
+# Points to the trained static-sign CNN.
 TASK_PATH = BASE_DIR / "hand_landmarker.task"
+# Points to the MediaPipe model that locates 21 hand landmarks.
 
 # Sign Language MNIST labels (0-8 -> A-I, 10-24 -> K-Y; J and Z require motion)
 CLASSES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+# Contains the supported numeric MNIST labels; J and Z are omitted because they need motion.
 LABELS = [chr(ord("A") + c) for c in CLASSES]
+# Converts numeric model output indexes into letters for display and logging.
 HISTORY_FRAMES = 8
+# Limits the rolling consensus window to the newest eight predictions.
 MIN_HISTORY_FRAMES = 3
+# Requires at least three predictions before temporal confirmation starts.
 MIN_AGREEMENT = 0.60
+# Requires at least 60 percent of recent predictions to agree.
 MIN_CONFIDENCE = 55.0
+# Requires at least 55 percent average confidence for a confirmed sign.
 MIN_CONFIDENCE_MARGIN = 5.0
+# Requires the winning class to lead the runner-up by at least five percentage points.
 STABLE_SECONDS = 0.75
+# Requires the winning sign to remain stable for 0.75 seconds before logging.
 
 
 def preprocess_hand_crop(frame: np.ndarray, hand_landmarks, padding: int = 28):
     """Crops a square region around the hand landmarks, matching the Sign Language MNIST format."""
+# Converts the landmark region into the exact 28x28 normalized format used during training.
     h, w, _ = frame.shape
+# Gets frame dimensions so normalized MediaPipe coordinates can become pixel coordinates.
     xs = [int(lm.x * w) for lm in hand_landmarks]
     ys = [int(lm.y * h) for lm in hand_landmarks]
 
@@ -63,6 +90,7 @@ def preprocess_hand_crop(frame: np.ndarray, hand_landmarks, padding: int = 28):
 
 def predict_hand(model, inp_normalized):
     """Predicts one crop in the same orientation used by the training data."""
+# Runs CNN inference and extracts the top letter, confidence, and confidence margin.
     probabilities = model.predict(inp_normalized, verbose=0)[0]
     ranked = np.argsort(probabilities)[::-1]
     idx = int(ranked[0])
@@ -75,6 +103,7 @@ def predict_hand(model, inp_normalized):
 
 def save_session_outputs(log_records: list) -> None:
     """Exports CSV log, text report, and summary plot to live_outputs/."""
+# Converts confirmed live predictions into persistent session artifacts.
     if not log_records:
         print("No confirmed sign detections logged during this session.")
         return
@@ -133,6 +162,7 @@ def save_session_outputs(log_records: list) -> None:
 
 
 def main() -> None:
+# Loads models, opens the webcam, runs hand detection, stabilizes predictions, and saves results.
     if not MODEL_PATH.is_file():
         raise FileNotFoundError(f"Missing model file: {MODEL_PATH}")
     if not TASK_PATH.is_file():
@@ -184,7 +214,8 @@ def main() -> None:
             current_letter = None
             current_conf = 0.0
             current_inp = None
-            box_color = (0, 0, 255)  # Red default (no hand)
+            box_color = (0, 0, 255)
+            # Red indicates that no confirmed hand sign is currently available.
             display_text = "No hand detected"
 
             if result.hand_landmarks:
@@ -231,7 +262,8 @@ def main() -> None:
                             last_logged_letter = None
 
                         if now - stable_since >= STABLE_SECONDS:
-                            box_color = (0, 255, 0)  # Green = Verified & Stable
+                            box_color = (0, 255, 0)
+                            # Green indicates that the prediction passed every stability check.
                             display_text = f"Sign: {current_letter} ({current_conf:.1f}%) [Verified]"
 
                         if now - stable_since >= STABLE_SECONDS and last_logged_letter != current_letter:
@@ -249,7 +281,8 @@ def main() -> None:
                     else:
                         current_letter = most_common_letter
                         current_conf = avg_conf
-                        box_color = (0, 215, 255)  # Amber/Yellow = Rechecking & Stabilizing
+                        box_color = (0, 215, 255)
+                        # Amber indicates rechecking or a sign that has not yet stabilized.
                         display_text = (
                             f"Rechecking {most_common_letter}: "
                             f"agree {agreement_ratio:.0%}, conf {avg_conf:.0f}%, "
@@ -308,30 +341,49 @@ def main() -> None:
             cv2.imshow("Sign Language Recognizer - Live Demo", frame)
 
             key = cv2.waitKey(1) & 0xFF
+# Waits briefly for a keyboard event and converts the OpenCV key code.
             if key == ord("q") or key == ord("Q"):
+# Stops the demo when Q is pressed, either uppercase or lowercase.
                 break
             elif key == ord(" ") and current_letter is not None:
+# Captures an image only when Space is pressed and a letter is available.
                 # Capture snapshot and crisp crop to live_outputs
                 ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+# Adds a second-resolution timestamp to snapshot filenames.
                 snap_path = OUTPUT_DIR / f"capture_{current_letter}_{ts_str}.png"
+# Builds a unique filename containing the detected letter and timestamp.
                 cv2.imwrite(str(snap_path), frame)
+# Saves the full webcam frame without changing the original frame.
 
                 if current_inp is not None:
+# Checks whether a CNN-ready hand crop is available for this prediction.
                     crop_28x28 = (current_inp[0, :, :, 0] * 255.0).astype(np.uint8)
+# Converts the normalized 28x28 array back to visible grayscale pixels.
                     crop_hires = cv2.resize(crop_28x28, (280, 280), interpolation=cv2.INTER_NEAREST)
+# Enlarges the crop with nearest-neighbor scaling so its pixels remain crisp.
                     crop_path = OUTPUT_DIR / f"crop_{current_letter}_{ts_str}.png"
+# Builds a filename for the enlarged CNN input crop.
                     cv2.imwrite(str(crop_path), crop_hires)
+# Saves the enlarged 280x280 crop for later review.
 
                 status_banner = f"Captured '{current_letter}' ({current_conf:.1f}%) to live_outputs/"
+# Creates a temporary confirmation message for the camera window.
                 status_timer = time.time() + 2.0
+# Keeps the capture notification visible for approximately two seconds.
                 print(f"Captured snapshot: {snap_path.name}")
+# Reports the saved full-frame snapshot filename in the terminal.
 
     cap.release()
+# Releases the webcam device so another application can use it afterward.
     cv2.destroyAllWindows()
+# Closes every OpenCV window opened by the live demo.
 
     # Save summary report, CSV log, and charts to live_outputs
     save_session_outputs(log_records)
+# Writes confirmed detections to CSV, text, and chart files.
 
 
 if __name__ == "__main__":
+# Executes main() only when live_demo.py is run directly.
     main()
+# Starts the complete live webcam and reporting workflow.
