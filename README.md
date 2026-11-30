@@ -16,7 +16,105 @@ hand-sign-recognizer/
 
 1. **Training (`train_model.py`)** — Trains a CNN on the Sign Language MNIST dataset (28×28 grayscale images of 24 ASL letters, A–Y excluding J and Z). Outputs training curves, confusion matrix, and sample predictions to `test_outputs/`.
 
-2. **Live Demo (`live_demo.py`)** — Uses MediaPipe to detect hand landmarks from your webcam in real time. The detected hand region is cropped, preprocessed, and fed into the trained CNN. An 8-frame temporal consensus buffer prevents flickering, and dual-orientation rechecking improves accuracy. Session outputs are saved to `live_outputs/`.
+2. **Live Demo (`live_demo.py`)** — Uses MediaPipe to detect hand landmarks from your webcam in real time. The detected hand region is cropped, preprocessed, and fed into the trained CNN. An 8-frame temporal consensus buffer, confidence and margin checks, and a stable-hold interval help prevent flickering. Session outputs are saved to `live_outputs/`.
+
+## Architecture and Flow
+
+### Training architecture
+
+```mermaid
+flowchart LR
+    trainCsv["sign_mnist_train.csv"] --> load["Load, validate, normalize<br/>and encode labels"]
+    testCsv["sign_mnist_test.csv"] --> load
+    load --> split["Stratified 90/10<br/>train-validation split"]
+    split --> cnn["CNN training<br/>augmentation + callbacks"]
+    cnn --> model["sign_language_cnn.h5"]
+    split --> validation["Validation evaluation"]
+    cnn --> validation
+    cnn --> test["Independent test evaluation"]
+    testCsv --> test
+    model --> test
+    test --> metrics["Classification metrics<br/>and predictions"]
+    validation --> curves["Training curves<br/>and fit diagnostic"]
+    cnn --> curves
+    metrics --> outputs["test_outputs/<br/>confusion matrices, metrics CSV,<br/>sample predictions"]
+    curves --> outputs
+```
+
+### Training flow
+
+```mermaid
+flowchart TD
+    start([Run train_model.py]) --> locate["Find both dataset CSV files"]
+    locate --> found{Dataset files<br/>found?}
+    found -- No --> error["Raise FileNotFoundError"]
+    found -- Yes --> validate["Validate label and 784-pixel columns"]
+    validate --> preprocess["Normalize pixels and one-hot encode labels"]
+    preprocess --> split["Create stratified train and validation sets"]
+    split --> build["Build and compile augmented CNN"]
+    build --> fit["Train with early stopping<br/>and learning-rate reduction"]
+    fit --> eval["Evaluate validation and independent test sets"]
+    eval --> save["Save trained CNN"]
+    save --> metrics["Predict test labels; calculate metrics"]
+    metrics --> plots["Generate curves, confusion matrices,<br/>metrics table, and sample predictions"]
+    plots --> done([Finish])
+```
+
+### Live-demo architecture
+
+```mermaid
+flowchart LR
+    camera["Webcam"] --> frames["OpenCV frames"]
+    frames --> detector["MediaPipe Hand Landmarker<br/>(hand_landmarker.task)"]
+    detector --> landmarks["Hand landmarks"]
+    landmarks --> crop["Crop hand; grayscale,<br/>resize to 28×28, normalize"]
+    crop --> cnn["Trained CNN<br/>(sign_language_cnn.h5)"]
+    cnn --> predictions["Per-frame letter,<br/>confidence, and margin"]
+    predictions --> consensus["Rolling temporal consensus<br/>and stability checks"]
+    consensus --> display["OpenCV annotated preview"]
+    consensus --> log["Confirmed sign-event log"]
+    display --> capture["Optional SPACE snapshot<br/>and crop"]
+    log --> reports["On quit: CSV, text summary,<br/>and detection chart"]
+    capture --> outputs["live_outputs/"]
+    reports --> outputs
+```
+
+### Live-demo flow
+
+```mermaid
+flowchart TD
+    start([Run live_demo.py]) --> check{"CNN and<br/>MediaPipe files exist?"}
+    check -- No --> error["Raise FileNotFoundError"]
+    check -- Yes --> load["Load CNN and MediaPipe landmarker"]
+    load --> webcam{"Webcam opened?"}
+    webcam -- No --> cameraError["Raise RuntimeError"]
+    webcam -- Yes --> read["Read webcam frame"]
+    read --> frame{"Frame read?"}
+    frame -- No --> cleanup["Release camera and close windows"]
+    frame -- Yes --> detect["Detect hand landmarks"]
+    detect --> hand{"Hand detected?"}
+    hand -- No --> clear["Clear temporal and stability state"]
+    clear --> preview["Draw and display preview"]
+    hand -- Yes --> crop["Crop and preprocess hand"]
+    crop --> predict["CNN predicts letter, confidence,<br/>and confidence margin"]
+    predict --> gates{"Enough recent predictions<br/>and consensus/confidence gates pass?"}
+    gates -- No --> recheck["Show rechecking state;<br/>reset stable hold"]
+    gates -- Yes --> hold{"Same sign held<br/>for 0.75 seconds?"}
+    hold -- No --> amber["Show holding state"]
+    hold -- Yes --> verified["Show verified sign;<br/>log once per stable sign"]
+    recheck --> preview
+    amber --> preview
+    verified --> preview
+    preview --> key{"Key pressed?"}
+    key -- "SPACE with prediction" --> snapshot["Save frame and 28×28 crop"]
+    snapshot --> continue{"Q pressed?"}
+    key -- "SPACE without prediction" --> continue
+    key -- "Other or no key" --> continue
+    continue -- No --> read
+    continue -- Yes --> cleanup
+    cleanup --> report["Save session CSV, text report,<br/>and chart when detections exist"]
+    report --> done([Finish])
+```
 
 ## Setup
 
@@ -69,7 +167,8 @@ python live_demo.py
 
 | Key | Action |
 |-----|--------|
-| `Q` | Quit and save session outputs to `live_outputs/` |
+| `SPACE` | Save a snapshot and the current 28×28 hand crop when a prediction is available |
+| `Q` | Quit and save session reports to `live_outputs/` (if confirmed detections were logged) |
 
 **Visual indicators:**
 - 🔴 Red — No hand detected
